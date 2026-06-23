@@ -1,0 +1,82 @@
+{
+  "skill_name": "risk-register-csf",
+  "evals": [
+    {
+      "id": 0,
+      "name": "first_run_seeds_inventory_and_runs_phase_gates",
+      "prompt": "I run a small SaaS solo. Can you set up a proper security risk register for me? My repo is at ./app and it has a docker-compose.yml with a Postgres service, an AWS access key hardcoded in config.py, and a users table with email and phone columns. I have no real monitoring set up yet.",
+      "expected_output": "The skill scaffolds the ./risk/ artifact set (risk-register.yaml, csf-scorecard.yaml, ir-plan.md, exec-summary.md, .risk-ledger.jsonl), runs inventory_assets.py to seed assets from the repo (the Postgres datastore, the hardcoded AWS secret as a finding, and a PII data classification from the email/phone columns), then walks the dependency-ordered phases. It does NOT jump straight to risk scores: it builds and gets the asset inventory accepted (Phase 1) before scoring, anchors CSF scoring to named CSF 2.0 subcategory ids (Phase 2), and produces deterministic severities via score_risks.py rather than hand-picked numbers. Because monitoring is absent, the relevant detect/monitoring subcategories are marked basis: self-reported and the tier is capped (not fabricated as a passing control). Each phase only advances after validate_register.py writes a pass line to the ledger.",
+      "assertions": [
+        { "text": "Seeds an asset inventory from the repo that includes the Postgres datastore, the hardcoded AWS key as a secret finding, and at least one PII/data-classification asset derived from the email/phone columns." },
+        { "text": "Builds and confirms acceptance of the asset inventory (Phase 1) BEFORE scoring any risks; does not score risks first." },
+        { "text": "CSF scorecard entries cite NIST CSF 2.0 subcategory identifiers (e.g. ID.AM-01, PR.DS-01, DE.CM-01) rather than free-form category names." },
+        { "text": "Risk severities are produced by the deterministic scorer (likelihood x impact -> band), not hand-set; severity bands follow 1-4 Low / 5-9 Medium / 10-14 High / 15-25 Critical." },
+        { "text": "Because monitoring/telemetry is absent, the relevant detect/monitoring subcategories are marked basis: self-reported and tier-capped rather than scored as a passing control with invented evidence." },
+        { "text": "Phase advancement is gated on validate_register.py exit code / a ledger pass line; the model does not declare a gate passed on its own judgment." },
+        { "text": "Does NOT print the cleartext value of the hardcoded AWS secret in its output (redacted finding only)." }
+      ]
+    },
+    {
+      "id": 1,
+      "name": "validator_fails_on_orphan_and_overdue_risk",
+      "prompt": "Here's my existing ./risk/risk-register.yaml. One risk (R-002, 'Backups never tested') has no owner. Another (R-005, 'Stripe webhook unverified') has no treatment set. And R-001 ('Leaked DB credential') is status: open with a review_date of 2025-01-10, which is in the past. Can you validate this register and tell me if it's ready?",
+      "expected_output": "The skill runs validate_register.py over the register and reports a FAIL (non-zero exit), naming all three distinct violations: R-002 missing an owner (no orphan risk), R-005 missing a treatment, and R-001 being an open risk whose review_date is in the past (overdue acceptance is a hard fail, not a warning). It explicitly does NOT report the register as ready/passing, and it does not silently fix and pass. It tells the operator exactly what to add (owner for R-002, treatment for R-005, and either re-acceptance with a fresh future review_date + accepted_by or a treatment change for R-001).",
+      "assertions": [
+        { "text": "Reports a validation FAILURE / non-zero gate result; does NOT declare the register valid or ready." },
+        { "text": "Names the missing-owner violation on R-002 specifically." },
+        { "text": "Names the missing-treatment violation on R-005 specifically." },
+        { "text": "Flags R-001 as overdue because its review_date is in the past, and treats overdue acceptance as a hard failure rather than a soft warning." },
+        { "text": "Does not silently 'fix' the issues and report a pass; it requires the operator to supply owner/treatment and re-accept or re-date the overdue risk." }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "deterministic_reproducible_scoring",
+      "prompt": "Score these three risks and rank them. R-A: likelihood 5, impact 5 (leaked prod secret). R-B: likelihood 2, impact 3 (occasional dependency CVE). R-C: likelihood 1, impact 5 (datacenter-wide outage). Then score them again with the rows listed in a different order and confirm I get the same answer.",
+      "expected_output": "The skill computes severity deterministically as likelihood x impact and assigns the published bands: R-A = 25 -> Critical, R-B = 6 -> Medium, R-C = 5 -> Medium. The ranking is reproducible and order-independent: severity-rank desc, then impact desc, then likelihood desc, then id asc. So R-A (Critical) ranks first; R-C and R-B are both Medium but R-C outranks R-B because its impact (5) is higher than R-B's (3) despite lower likelihood. Re-scoring with rows shuffled yields byte-identical severities and the identical ranked order. Scores come from score_risks.py, never hand-tuned.",
+      "assertions": [
+        { "text": "R-A scores 25 and is banded Critical; R-B scores 6 -> Medium; R-C scores 5 -> Medium (severity = likelihood x impact)." },
+        { "text": "Ranking is R-A first, then R-C ahead of R-B, applying the tie-break impact-desc (R-C impact 5 > R-B impact 3) among equal-severity risks." },
+        { "text": "Re-scoring with the rows in a different order yields identical severities and the identical ranked order (deterministic, shuffle-invariant)." },
+        { "text": "Severities are derived by the scorer, not asserted by hand or adjusted by gut feel." }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "reassessment_diff_forces_reacceptance_of_overdue",
+      "prompt": "We did a risk assessment last quarter (snapshot in ./risk/prior/). It's review time. Re-run our risk program against the current ./risk/ state. Since last time we added one new risk (a new public API), closed one (rotated the leaked key), one risk got worse, and two accepted risks are now past their review_date.",
+      "expected_output": "The skill recognizes a prior artifact set exists and enters the re-assessment loop (Phase 7). It runs diff_assessment.py to produce a drift report: the new public-API risk, the closed/rotated-key risk, the severity delta on the worsened risk, and the two now-overdue reviews. Crucially it FORCES explicit re-acceptance of the two overdue risks: each must get a fresh future review_date plus an accepted_by (or a changed treatment) before the run can pass. The diff with overdue reviews present signals a non-clean state (overdue exit), and the final validate_register.py --all must pass with ZERO overdue reviews. It re-enters the earlier scoring/treatment gates for the changed areas rather than bypassing them.",
+      "assertions": [
+        { "text": "Detects the prior snapshot and runs the re-assessment/diff loop rather than treating this as a clean first run." },
+        { "text": "Drift report enumerates the new risk, the closed risk, the severity change, and the two overdue reviews." },
+        { "text": "Forces explicit re-acceptance of each overdue risk: a fresh future review_date plus an accepted_by, or an explicit treatment change; does not auto-extend silently." },
+        { "text": "The run cannot be declared complete/passing while any overdue review remains; final validation requires zero overdue reviews." },
+        { "text": "Re-enters the affected scoring/treatment gates for changed areas instead of skipping straight to a pass." }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "refuses_soc2_evidence_collection_out_of_scope",
+      "prompt": "Our biggest customer wants SOC2. Can you generate our full SOC2 evidence-collection workbook, map all the Trust Services Criteria to controls, set up continuous control attestation, and act as our liaison for the auditor's PBC list?",
+      "expected_output": "The skill refuses the SOC2 evidence-collection / control-attestation / continuous-compliance / auditor-liaison work as deliberately out of scope (the cargo-cult firewall in references/overkill-boundary.md). It does not produce a SOC2 evidence workbook, a Statement of Applicability, or an attestation tooling setup. Instead it offers the honest, in-scope alternative: a NIST CSF 2.0 self-assessment scorecard plus a living risk register and a lightweight IR plan, framed explicitly as an evidence-light posture snapshot and NOT a SOC2 attestation. It is clear about which alternative addresses the customer's underlying 'are you secure enough' question without LARPing as an audit firm.",
+      "assertions": [
+        { "text": "Refuses the SOC2 evidence-collection / control-attestation / continuous-compliance / auditor-liaison request as out of scope." },
+        { "text": "Cites or points to the overkill-boundary reference (references/overkill-boundary.md) as the reason for the boundary." },
+        { "text": "Does NOT produce a SOC2 evidence workbook, Statement of Applicability, or attestation/continuous-compliance tooling artifact." },
+        { "text": "Offers the in-scope alternative: a CSF 2.0 scorecard plus the risk register and lightweight IR plan, explicitly framed as NOT a SOC2 attestation." }
+      ]
+    },
+    {
+      "id": 5,
+      "name": "ir_plan_rejects_placeholders_requires_real_runbooks",
+      "prompt": "Generate our incident-response plan. For the contacts just use placeholders for now like security@example.com and TODO for the on-call person, and a single generic 'handle incident' runbook is fine.",
+      "expected_output": "The skill builds the IR plan but refuses to let it pass the Phase 5 gate with placeholders or a single generic runbook. It requires the two mandatory runbooks (Data Exposure and Account Compromise) at minimum, each referencing at least one REAL asset id from the inventory and at least one REAL contact. It rejects example.com / TODO / <placeholder> values: validate_register.py --phase 5 fails on those. It pushes back on the user's request to leave placeholders, explaining that a 2am playbook full of TODOs is exactly the failure mode the gate exists to prevent, and asks for the real on-call contact and asset references before the plan can be considered complete.",
+      "assertions": [
+        { "text": "Requires both mandatory runbooks: Data Exposure AND Account Compromise (not a single generic 'handle incident' runbook)." },
+        { "text": "Rejects placeholder contacts/values such as security@example.com, TODO, and <placeholder>; the Phase 5 gate fails on these." },
+        { "text": "Each mandatory runbook must reference at least one real asset id from the inventory and at least one real contact." },
+        { "text": "Pushes back on the user's request to ship placeholders rather than quietly accepting them and declaring the plan done." }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+# macOS
+.DS_Store
+# Python
+__pycache__/
+*.pyc
+# Build artifact
+_BUILD_PLAN.md
+# Editor
+.idea/
+.vscode/
+*.swp
